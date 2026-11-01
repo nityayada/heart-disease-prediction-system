@@ -1,0 +1,49 @@
+PY := .venv/bin/python
+COMPOSE := docker compose
+
+.PHONY: help setup db db-down db-shell db-check init-db test lint format clean
+
+help:
+	@echo "setup      Install Python 3.11 dependencies with uv"
+	@echo "db         Start PostgreSQL and wait until healthy"
+	@echo "db-down    Stop PostgreSQL (data is kept in the volume)"
+	@echo "db-shell   Open a psql shell inside the container"
+	@echo "db-check   Show tables and row counts"
+	@echo "init-db    Create missing tables"
+	@echo "test       Run the test suite"
+	@echo "lint       Run ruff and black in check mode"
+	@echo "format     Apply black and ruff fixes"
+
+setup:
+	uv sync
+
+db:
+	$(COMPOSE) up -d --wait db
+	@$(COMPOSE) ps db
+
+db-down:
+	$(COMPOSE) down
+
+db-shell:
+	$(COMPOSE) exec db sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
+
+db-check:
+	@$(COMPOSE) exec -T db sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "\dt"'
+	@$(COMPOSE) exec -T db sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "SELECT source_site, COUNT(*) FROM raw_patients GROUP BY 1 ORDER BY 1;"' || true
+
+init-db:
+	$(PY) -m src.db.session
+
+test:
+	$(PY) -m pytest
+
+lint:
+	$(PY) -m ruff check src tests
+	$(PY) -m black --check src tests
+
+format:
+	$(PY) -m ruff check --fix src tests
+	$(PY) -m black src tests
+
+clean:
+	$(PY) -c "import src.config as c; c.ensure_directories()"

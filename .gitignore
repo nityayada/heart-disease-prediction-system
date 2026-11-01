@@ -1,0 +1,35 @@
+# Secrets
+.env
+
+# Virtual environment
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Data: keep raw .data files, never commit downloads or derived data
+data/raw/*.zip
+data/raw/*/
+data/processed/*
+!data/processed/.gitkeep
+
+# Trained artefacts are reproducible from code
+models/*.joblib
+models/*.pkl
+
+# OS noise
+.DS_Store
