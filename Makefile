@@ -1,7 +1,7 @@
 PY := .venv/bin/python
 COMPOSE := docker compose
 
-.PHONY: help setup db db-down db-shell db-check init-db test lint format clean
+.PHONY: help setup db db-down db-shell db-check init-db ingest load verify test lint format clean
 
 help:
 	@echo "setup      Install Python 3.11 dependencies with uv"
@@ -10,6 +10,9 @@ help:
 	@echo "db-shell   Open a psql shell inside the container"
 	@echo "db-check   Show tables and row counts"
 	@echo "init-db    Create missing tables"
+	@echo "ingest     Download the UCI archive and audit the four raw files"
+	@echo "load       Load raw files into raw_patients (idempotent)"
+	@echo "verify     Compare stored row counts with the UCI documentation"
 	@echo "test       Run the test suite"
 	@echo "lint       Run ruff and black in check mode"
 	@echo "format     Apply black and ruff fixes"
@@ -33,6 +36,15 @@ db-check:
 
 init-db:
 	$(PY) -m src.db.session
+
+ingest:
+	$(PY) -m src.ingest
+
+load:
+	$(PY) -m src.db.load_raw
+
+verify:
+	$(PY) -m src.db.load_raw --verify
 
 test:
 	$(PY) -m pytest

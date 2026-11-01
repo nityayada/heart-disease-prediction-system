@@ -13,7 +13,7 @@ form into a risk estimate with an explanation.
 
 | Phase | Scope | State |
 |---|---|---|
-| 1 | Setup, Python environment, Postgres, raw ingestion | in progress |
+| 1 | Setup, Python environment, Postgres, raw ingestion | ingestion verified (920 rows) |
 | 2 | EDA and cleaning with a cleaning log | not started |
 | 3 | Preprocessing pipeline and baselines | not started |
 | 4 | Random Forest / XGBoost and tuning | not started |
@@ -43,6 +43,9 @@ cp .env.example .env      # adjust credentials if you like
 make setup                # create .venv and install pinned dependencies
 make db                   # start PostgreSQL 16 in Docker
 make init-db              # create the four tables
+make ingest               # download the four UCI files and audit them
+make load                 # load them into raw_patients
+make verify               # row counts per site must match UCI documentation
 make test
 ```
 
@@ -53,9 +56,11 @@ survives in the `pgdata` volume.
 
 ```
 src/config.py         paths, settings, dataset constants
+src/ingest.py         download, extract and structurally audit the raw files
 src/db/models.py      ORM models for the four tables
+src/db/load_raw.py    idempotent load of raw files into raw_patients
 src/db/session.py     engine, session factory, schema bootstrap
-tests/                unit tests for config, schema and database layer
+tests/                unit tests for config, schema, ingestion and loading
 data/raw/             original UCI files, never edited
 reports/              cleaning log, metrics and figures
 models/               saved pipeline and metadata
