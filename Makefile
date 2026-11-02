@@ -1,7 +1,7 @@
 PY := .venv/bin/python
 COMPOSE := docker compose
 
-.PHONY: help setup db db-down db-shell db-check init-db ingest load verify clean-data train tune notebooks test lint format dirs
+.PHONY: help setup db db-down db-shell db-check init-db ingest load verify clean-data train tune evaluate notebooks test lint format dirs
 
 help:
 	@echo "setup      Install Python 3.11 dependencies with uv"
@@ -16,6 +16,7 @@ help:
 	@echo "clean-data Clean raw_patients into clean_patients and write the log"
 	@echo "train      Cross-validate the baselines on the training partition"
 	@echo "tune       Tune LR, Random Forest and XGBoost and select thresholds"
+	@echo "evaluate   Score the holdout, run leave-one-site-out and SHAP"
 	@echo "notebooks  Execute the notebooks and regenerate figures"
 	@echo "test       Run the test suite"
 	@echo "lint       Run ruff and black in check mode"
@@ -60,8 +61,11 @@ train:
 tune:
 	$(PY) -m src.tune
 
+evaluate:
+	$(PY) -m src.evaluate
+
 notebooks:
-	$(PY) -m jupyter nbconvert --to notebook --execute --inplace notebooks/01_eda.ipynb notebooks/02_cleaning.ipynb notebooks/03_modeling.ipynb notebooks/04_tuning.ipynb
+	$(PY) -m jupyter nbconvert --to notebook --execute --inplace notebooks/01_eda.ipynb notebooks/02_cleaning.ipynb notebooks/03_modeling.ipynb notebooks/04_tuning.ipynb notebooks/05_evaluation.ipynb
 
 test:
 	$(PY) -m pytest

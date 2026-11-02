@@ -17,7 +17,7 @@ form into a risk estimate with an explanation.
 | 2 | EDA and cleaning with a cleaning log | cleaned 920 rows, 11 logged decisions |
 | 3 | Preprocessing pipeline and baselines | 7 CV runs, 100 tests green |
 | 4 | Random Forest / XGBoost and tuning | 3 tuned families, recall-oriented thresholds |
-| 5 | Evaluation, leave-one-site-out, SHAP | not started |
+| 5 | Evaluation, leave-one-site-out, SHAP | holdout 0.935 ROC-AUC, LOSO 0.866; logistic chosen |
 | 6 | FastAPI web application | not started |
 | 7 | Documentation and polish | not started |
 
@@ -49,6 +49,7 @@ make verify               # row counts per site must match UCI documentation
 make clean-data           # build clean_patients and reports/cleaning_log.md
 make train                # cross-validate the baselines on the training split
 make tune                 # tune LR/RF/XGBoost and select decision thresholds
+make evaluate             # score the holdout, run LOSO and SHAP, save the model
 make notebooks            # re-execute the notebooks and regenerate figures
 make test
 ```
@@ -70,11 +71,12 @@ src/splits.py         persisted train/test split and modelling-frame loading
 src/features.py       feature groups and the leak-free preprocessing pipeline
 src/train.py          cross-validated baseline matrix, metrics, run logging
 src/tune.py           randomised search and recall-oriented threshold selection
-notebooks/            01_eda, 02_cleaning, 03_modeling, 04_tuning (thin wrappers around src/)
+src/evaluate.py       holdout metrics, leave-one-site-out, SHAP, final model choice
+notebooks/            01_eda, 02_cleaning, 03_modeling, 04_tuning, 05_evaluation
 tests/                unit and integration tests for every stage above
 data/raw/             original UCI files, never edited
 reports/              cleaning log, metrics and figures
-models/               saved pipeline and metadata
+models/               best_pipeline.joblib (gitignored) and model_metadata.json
 ```
 
 ## Data cleaning in one table
@@ -99,7 +101,8 @@ modelling pipeline can fit them on training data only. Full reasoning is in
 918 modelling rows (the two flagged duplicates are held back). A target-stratified
 80/20 split gives **734 train / 184 test** rows; the split is persisted to
 `models/split.json`, and every number below is 5-fold cross-validation on the
-training partition only. The test rows stay untouched until Phase 5.
+training partition only. The test rows were reserved for the single evaluation
+in Phase 5.
 
 | Run | Accuracy | Precision | Recall | F1 | ROC-AUC | PR-AUC |
 |---|---|---|---|---|---|---|
@@ -152,8 +155,9 @@ What the tuning showed:
 - **No tree model beat the linear baseline.** The best tuned model gains about
   0.002 ROC-AUC over Phase 3, and all three families sit inside one fold's
   standard deviation of each other. On 734 rows and 13 coarse clinical features
-  there is little non-linear structure left to find. Phase 5 chooses between them
-  on the holdout and leave-one-site-out, not on this table.
+  there is little non-linear structure left to find. Phase 5 judged them on the
+  holdout and leave-one-site-out instead of this table, and logistic regression
+  won both.
 - **Class weighting is data-dependent, so it was tuned.** Random Forest selected
   `class_weight="balanced"`; XGBoost selected `scale_pos_weight=1.0` and LR
   selected no weighting. Hard-coding either choice would have been arbitrary.
@@ -169,6 +173,57 @@ The search, summary and full threshold sweep are in
 are in [`reports/figures/threshold_tradeoff.png`](reports/figures/threshold_tradeoff.png).
 Reproduce with `make tune` (`--n-iter` and `--recall-floor` are configurable).
 
+## Holdout and transfer (Phase 5)
+
+The 184 reserved rows were scored once, then each model was retrained on three
+hospitals and tested on the fourth (leave-one-site-out, all 918 rows). Bootstrap
+intervals are 1,000 stratified resamples.
+
+| Model | Holdout ROC-AUC (95% CI) | Recall | Precision | F1 | Brier | LOSO ROC-AUC | LOSO recall | LOSO FP |
+|---|---|---|---|---|---|---|---|---|
+| Logistic Regression | 0.935 (0.900-0.965) | 0.931 | 0.841 | 0.884 | 0.103 | 0.866 | 0.876 | 133 |
+| XGBoost | 0.929 (0.890-0.961) | 0.941 | 0.814 | 0.873 | 0.105 | 0.829 | 0.915 | 213 |
+| Random Forest | 0.924 (0.882-0.958) | 0.922 | 0.817 | 0.866 | 0.115 | 0.857 | 0.921 | 199 |
+
+Metrics are at each model's validated threshold (0.40-0.41). At the 0.5 default
+the logistic model's recall is 0.902; moving to 0.41 recovers 3 more diseased
+patients for 2 extra false alarms. The overlapping intervals mean the holdout
+alone cannot rank these models — the LOSO column is what separates them.
+
+**Transfer is worse than pooled CV, and the gap is largest where the data is
+thinnest.** Logistic Regression holds up on Cleveland (0.883 ROC-AUC) and
+Hungarian (0.903), but falls to 0.731 on VA and 0.741 on Switzerland. Switzerland
+is 93.5% diseased, so a model that mostly predicts "disease" scores well there
+without clinical skill; its recall is 0.861 but the fold says little about
+transfer. The tree models buy recall by flagging far more patients (213 false
+positives for XGBoost), which is why they lose the LOSO comparison.
+
+**Chosen model: Logistic Regression.** The rule was fixed before looking:
+holdout recall >= 0.85, then highest LOSO ROC-AUC, then lowest Brier. It leads on
+the first two. `models/best_pipeline.joblib` is refitted on all 918 non-duplicate
+rows for deployment, while `models/model_metadata.json` records that the reported
+metrics come from the 734-row training fit — never overstate what was measured.
+
+**What drives predictions.** SHAP on the holdout puts `cp_4` (asymptomatic chest
+pain) first by a wide margin, then `slope_2`, `oldpeak`, `ca_0` and `thalach`.
+Missing indicators appear in the top ten (`thal__missing__`,
+`missingindicator_chol`), consistent with the Phase 3 ablation: real but modest
+signal, not a site shortcut.
+
+**Errors.** 7 false negatives and 18 false positives on 184 rows. Missed cases
+are concentrated in Hungarian patients (5 of 7): men with atypical or
+asymptomatic chest pain and a high maximum heart rate. False positives are not
+borderline calls — their median score is 0.72 — so the model is confidently
+wrong on a few feature combinations rather than uniformly uncertain. Full rows
+are in [`reports/error_analysis.csv`](reports/error_analysis.csv).
+
+Artefacts: [`reports/test_metrics.csv`](reports/test_metrics.csv),
+[`reports/loso_summary.csv`](reports/loso_summary.csv),
+[`reports/loso_results.csv`](reports/loso_results.csv),
+[`reports/shap_global.csv`](reports/shap_global.csv), and figures for confusion
+matrices, ROC/PR curves, calibration, global SHAP and individual explanations.
+Reproduce with `make evaluate`.
+
 ## Limitations
 
 - **Small dataset:** 920 records, only 299 with every feature measured.
@@ -182,8 +237,13 @@ Reproduce with `make tune` (`--n-iter` and `--recall-floor` are configurable).
   ~0.015 ROC-AUC.
 - **Pooled CV is optimistic:** every fold contains all four hospitals, so the
   model can learn site-specific patterns that would not transfer to a new
-  hospital. Leave-one-site-out in Phase 5 is the honest test.
+  hospital. Phase 5 measured the gap: 0.935 on the holdout but 0.866 under
+  leave-one-site-out, and 0.73-0.74 on the two smallest sites.
 - **Threshold selection is optimistic too:** each model's threshold is chosen on
-  the same out-of-fold scores used to report it. Phase 5 checks whether recall
-  survives on rows the search never saw.
+  the same out-of-fold scores used to report it. On the holdout the chosen
+  threshold still improved recall (0.902 -> 0.931), but a single 184-row check
+  is a weak guarantee.
+- **The holdout is small:** 184 rows and 102 diseased patients. The bootstrap
+  interval for ROC-AUC spans roughly 0.90-0.97, so differences of a few
+  thousandths between models are not meaningful.
 - **No clinical validation.** Results are indicative, not diagnostic.

@@ -159,9 +159,11 @@ class ModelRun(Base):
     run_tag: Mapped[str] = mapped_column(
         String(96), nullable=False, index=True, server_default="manual"
     )
-    params: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    cv_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    test_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # ``none_as_null`` stores Python None as SQL NULL rather than JSON 'null',
+    # so "not evaluated yet" can be queried with IS NULL.
+    params: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    cv_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    test_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     # Decision threshold actually used, kept separate for quick filtering.
     threshold: Mapped[float | None] = mapped_column(Float)
     notes: Mapped[str | None] = mapped_column(Text)
