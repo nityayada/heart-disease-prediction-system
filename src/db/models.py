@@ -144,12 +144,21 @@ class CleanPatient(Base):
 
 
 class ModelRun(Base):
-    """One training or evaluation run, with its parameters and metrics."""
+    """One training or evaluation run, with its parameters and metrics.
+
+    ``(model_name, run_tag)`` is unique so that re-running a phase updates its
+    row instead of appending duplicates.
+    """
 
     __tablename__ = "model_runs"
+    __table_args__ = (UniqueConstraint("model_name", "run_tag", name="uq_model_runs_name_tag"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     model_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # Identifies the configuration, e.g. "phase3:lr-median-idx".
+    run_tag: Mapped[str] = mapped_column(
+        String(96), nullable=False, index=True, server_default="manual"
+    )
     params: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     cv_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     test_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON)
