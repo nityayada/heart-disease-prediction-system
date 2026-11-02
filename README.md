@@ -16,7 +16,7 @@ form into a risk estimate with an explanation.
 | 1 | Setup, Python environment, Postgres, raw ingestion | ingestion verified (920 rows) |
 | 2 | EDA and cleaning with a cleaning log | cleaned 920 rows, 11 logged decisions |
 | 3 | Preprocessing pipeline and baselines | 7 CV runs, 100 tests green |
-| 4 | Random Forest / XGBoost and tuning | not started |
+| 4 | Random Forest / XGBoost and tuning | 3 tuned families, recall-oriented thresholds |
 | 5 | Evaluation, leave-one-site-out, SHAP | not started |
 | 6 | FastAPI web application | not started |
 | 7 | Documentation and polish | not started |
@@ -48,6 +48,7 @@ make load                 # load them into raw_patients
 make verify               # row counts per site must match UCI documentation
 make clean-data           # build clean_patients and reports/cleaning_log.md
 make train                # cross-validate the baselines on the training split
+make tune                 # tune LR/RF/XGBoost and select decision thresholds
 make notebooks            # re-execute the notebooks and regenerate figures
 make test
 ```
@@ -68,7 +69,8 @@ src/db/session.py     engine, session factory, schema bootstrap
 src/splits.py         persisted train/test split and modelling-frame loading
 src/features.py       feature groups and the leak-free preprocessing pipeline
 src/train.py          cross-validated baseline matrix, metrics, run logging
-notebooks/            01_eda, 02_cleaning and 03_modeling (thin wrappers around src/)
+src/tune.py           randomised search and recall-oriented threshold selection
+notebooks/            01_eda, 02_cleaning, 03_modeling, 04_tuning (thin wrappers around src/)
 tests/                unit and integration tests for every stage above
 data/raw/             original UCI files, never edited
 reports/              cleaning log, metrics and figures
@@ -128,6 +130,45 @@ Reproduce with `make train`; the table is written to
 [`reports/cv_results.csv`](reports/cv_results.csv) and plotted in
 [`reports/figures/cv_comparison.png`](reports/figures/cv_comparison.png).
 
+## Tuned models (Phase 4)
+
+Each family got a 40-draw `RandomizedSearchCV` over 5 stratified folds, still on
+the 734 training rows only. Preprocessing stayed fixed at median imputation with
+missing indicators on, so the search budget went to the model itself. Decision
+thresholds come from out-of-fold scores: the highest precision among thresholds
+that reach **recall ≥ 0.90**, which leaves margin above the PRD's 0.85 target.
+
+| Family | ROC-AUC | PR-AUC | Threshold | Precision | Recall | F1 | F2 |
+|---|---|---|---|---|---|---|---|
+| Logistic Regression | 0.897 ± 0.024 | 0.907 | 0.41 | 0.800 | 0.906 | 0.850 | 0.883 |
+| XGBoost | 0.893 ± 0.023 | 0.897 | 0.40 | 0.794 | 0.901 | 0.844 | 0.878 |
+| Random Forest | 0.890 ± 0.026 | 0.897 | 0.40 | 0.794 | 0.904 | 0.846 | 0.880 |
+
+Precision/recall/F1/F2 are measured at each model's own threshold; ROC-AUC and
+PR-AUC are threshold-free.
+
+What the tuning showed:
+
+- **No tree model beat the linear baseline.** The best tuned model gains about
+  0.002 ROC-AUC over Phase 3, and all three families sit inside one fold's
+  standard deviation of each other. On 734 rows and 13 coarse clinical features
+  there is little non-linear structure left to find. Phase 5 chooses between them
+  on the holdout and leave-one-site-out, not on this table.
+- **Class weighting is data-dependent, so it was tuned.** Random Forest selected
+  `class_weight="balanced"`; XGBoost selected `scale_pos_weight=1.0` and LR
+  selected no weighting. Hard-coding either choice would have been arbitrary.
+- **The 0.5 default is too conservative for a screening model.** At 0.5 recall
+  is 0.82-0.85; the chosen ~0.40 thresholds recover ~0.90 recall for a precision
+  cost of roughly 0.02-0.04. The thresholds are stored on each `model_runs` row
+  and will be reused by the app.
+
+The search, summary and full threshold sweep are in
+[`reports/tuning_results.csv`](reports/tuning_results.csv),
+[`reports/tuning_summary.csv`](reports/tuning_summary.csv) and
+[`reports/threshold_analysis.csv`](reports/threshold_analysis.csv); the curves
+are in [`reports/figures/threshold_tradeoff.png`](reports/figures/threshold_tradeoff.png).
+Reproduce with `make tune` (`--n-iter` and `--recall-floor` are configurable).
+
 ## Limitations
 
 - **Small dataset:** 920 records, only 299 with every feature measured.
@@ -142,4 +183,7 @@ Reproduce with `make train`; the table is written to
 - **Pooled CV is optimistic:** every fold contains all four hospitals, so the
   model can learn site-specific patterns that would not transfer to a new
   hospital. Leave-one-site-out in Phase 5 is the honest test.
+- **Threshold selection is optimistic too:** each model's threshold is chosen on
+  the same out-of-fold scores used to report it. Phase 5 checks whether recall
+  survives on rows the search never saw.
 - **No clinical validation.** Results are indicative, not diagnostic.
