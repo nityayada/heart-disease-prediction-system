@@ -1,7 +1,7 @@
 PY := .venv/bin/python
 COMPOSE := docker compose
 
-.PHONY: help setup db db-down db-shell db-check init-db ingest load verify test lint format clean
+.PHONY: help setup db db-down db-shell db-check init-db ingest load verify clean-data notebooks test lint format dirs
 
 help:
 	@echo "setup      Install Python 3.11 dependencies with uv"
@@ -13,9 +13,12 @@ help:
 	@echo "ingest     Download the UCI archive and audit the four raw files"
 	@echo "load       Load raw files into raw_patients (idempotent)"
 	@echo "verify     Compare stored row counts with the UCI documentation"
+	@echo "clean-data Clean raw_patients into clean_patients and write the log"
+	@echo "notebooks  Execute the notebooks and regenerate figures"
 	@echo "test       Run the test suite"
 	@echo "lint       Run ruff and black in check mode"
 	@echo "format     Apply black and ruff fixes"
+	@echo "dirs       Recreate the data/model/report directories"
 
 setup:
 	uv sync
@@ -46,6 +49,12 @@ load:
 verify:
 	$(PY) -m src.db.load_raw --verify
 
+clean-data:
+	$(PY) -m src.db.load_clean
+
+notebooks:
+	$(PY) -m jupyter nbconvert --to notebook --execute --inplace notebooks/01_eda.ipynb notebooks/02_cleaning.ipynb
+
 test:
 	$(PY) -m pytest
 
@@ -57,5 +66,5 @@ format:
 	$(PY) -m ruff check --fix src tests
 	$(PY) -m black src tests
 
-clean:
+dirs:
 	$(PY) -c "import src.config as c; c.ensure_directories()"

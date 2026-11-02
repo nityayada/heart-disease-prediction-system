@@ -1,0 +1,225 @@
+{
+  "generated_at": "2026-11-02T09:27:33+00:00",
+  "summary": {
+    "rows_in": 920,
+    "missing_before": {
+      "age": 0,
+      "sex": 0,
+      "cp": 0,
+      "trestbps": 59,
+      "chol": 30,
+      "fbs": 90,
+      "restecg": 2,
+      "thalach": 55,
+      "exang": 55,
+      "oldpeak": 62,
+      "slope": 309,
+      "ca": 611,
+      "thal": 486
+    },
+    "target_disease": 509,
+    "target_healthy": 411,
+    "duplicates_flagged": 2,
+    "conflicting_duplicate_groups": 0,
+    "outliers": {
+      "trestbps": {
+        "q1": 120.0,
+        "q3": 140.0,
+        "lower": 90.0,
+        "upper": 170.0,
+        "count": 27
+      },
+      "chol": {
+        "q1": 210.0,
+        "q3": 276.75,
+        "lower": 109.875,
+        "upper": 376.875,
+        "count": 23
+      },
+      "thalach": {
+        "q1": 120.0,
+        "q3": 157.0,
+        "lower": 64.5,
+        "upper": 212.5,
+        "count": 2
+      },
+      "oldpeak": {
+        "q1": 0.0,
+        "q3": 1.5,
+        "lower": -2.25,
+        "upper": 3.75,
+        "count": 16
+      }
+    },
+    "rows_out": 920,
+    "missing_after": {
+      "age": 0,
+      "sex": 0,
+      "cp": 0,
+      "trestbps": 60,
+      "chol": 202,
+      "fbs": 90,
+      "restecg": 2,
+      "thalach": 55,
+      "exang": 55,
+      "oldpeak": 62,
+      "slope": 309,
+      "ca": 611,
+      "thal": 486
+    }
+  },
+  "entries": [
+    {
+      "issue": "Missing-value placeholders",
+      "action": "Convert `?` and `-9` to NULL",
+      "reason": "The UCI files encode an unmeasured value as `?`; older variants of the same archive use `-9`. Both would otherwise be read as numbers.",
+      "rows_affected": 621,
+      "cells_affected": 1759,
+      "columns": [
+        "age",
+        "sex",
+        "cp",
+        "trestbps",
+        "chol",
+        "fbs",
+        "restecg",
+        "thalach",
+        "exang",
+        "oldpeak",
+        "slope",
+        "ca",
+        "thal",
+        "num"
+      ]
+    },
+    {
+      "issue": "Inconsistent numeric formatting",
+      "action": "Cast integer-coded columns to integers, continuous to floats",
+      "reason": "Cleveland stores `63.0` where the other sites store `28`. No fractional value exists in any integer-coded column, so the cast loses nothing.",
+      "rows_affected": 303,
+      "cells_affected": 303,
+      "columns": []
+    },
+    {
+      "issue": "Impossible zero in `chol`",
+      "action": "Treat 0 as missing (NULL)",
+      "reason": "A measured chol of 0 is not physiologically possible. Distribution by site: switzerland: 123, va: 49.",
+      "rows_affected": 172,
+      "cells_affected": 172,
+      "columns": [
+        "chol"
+      ]
+    },
+    {
+      "issue": "Impossible zero in `trestbps`",
+      "action": "Treat 0 as missing (NULL)",
+      "reason": "A measured trestbps of 0 is not physiologically possible. Distribution by site: va: 1.",
+      "rows_affected": 1,
+      "cells_affected": 1,
+      "columns": [
+        "trestbps"
+      ]
+    },
+    {
+      "issue": "Severity-coded target",
+      "action": "Binarise `num`: 0 -> 0, 1-4 -> 1",
+      "reason": "The task is disease presence, not severity; the original 0-4 value is kept in `num` for error analysis.",
+      "rows_affected": 920,
+      "cells_affected": null,
+      "columns": [
+        "num",
+        "target"
+      ]
+    },
+    {
+      "issue": "Exact duplicate records",
+      "action": "Flag with `is_duplicate`, keep both rows",
+      "reason": "Two identical records would be double-counted if kept unflagged during cross-validation, but deleting them would break the 1:1 link to `raw_patients`.",
+      "rows_affected": 2,
+      "cells_affected": null,
+      "columns": [
+        "age",
+        "sex",
+        "cp",
+        "trestbps",
+        "chol",
+        "fbs",
+        "restecg",
+        "thalach",
+        "exang",
+        "oldpeak",
+        "slope",
+        "ca",
+        "thal",
+        "num"
+      ]
+    },
+    {
+      "issue": "Negative `oldpeak` values",
+      "action": "Keep as measured",
+      "reason": "Negative ST depression (ST elevation) is physiologically possible and the pattern is site-specific (switzerland: 11, va: 1), which points to a measurement convention rather than a typo. Values are left untouched.",
+      "rows_affected": 12,
+      "cells_affected": 12,
+      "columns": [
+        "oldpeak"
+      ]
+    },
+    {
+      "issue": "Distribution outliers (IQR rule)",
+      "action": "Report only; no clipping or winsorising",
+      "reason": "68 values fall outside 1.5 x IQR. They look like real patients (e.g. a high cholesterol reading), not data-entry errors, and the scaling step in the modelling pipeline is robust to them.",
+      "rows_affected": 68,
+      "cells_affected": null,
+      "columns": [
+        "trestbps",
+        "chol",
+        "thalach",
+        "oldpeak"
+      ]
+    },
+    {
+      "issue": "High-missingness columns (`ca`, `thal`, `slope`)",
+      "action": "Retain the columns, keep NA, add missing indicators in the pipeline",
+      "reason": "Missing counts after cleaning \u2014 ca: 611/920, thal: 486/920, slope: 309/920. These are clinically meaningful predictors that Cleveland measures almost completely; dropping them would delete real information. Missingness is itself informative, though it acts as a site proxy, so Phase 3 evaluates pipelines with and without the indicators.",
+      "rows_affected": 621,
+      "cells_affected": 1406,
+      "columns": [
+        "ca",
+        "thal",
+        "slope"
+      ]
+    },
+    {
+      "issue": "Undocumented category codes",
+      "action": "Validate against the UCI codebook",
+      "reason": "Codes remain within the documented sets (cp 1-4, restecg 0-2, slope 1-3, ca 0-3, thal 3/6/7, sex/fbs/exang 0-1).",
+      "rows_affected": 0,
+      "cells_affected": null,
+      "columns": [
+        "sex",
+        "cp",
+        "fbs",
+        "restecg",
+        "exang",
+        "slope",
+        "ca",
+        "thal",
+        "num"
+      ]
+    },
+    {
+      "issue": "Implausible measurements",
+      "action": "Validate against physiological ranges",
+      "reason": "All continuous values fall inside the plausibility windows.",
+      "rows_affected": 0,
+      "cells_affected": null,
+      "columns": [
+        "age",
+        "trestbps",
+        "chol",
+        "thalach",
+        "oldpeak"
+      ]
+    }
+  ]
+}

@@ -7,7 +7,7 @@ cleaned target is required.
 
 from __future__ import annotations
 
-from sqlalchemy import String, UniqueConstraint
+from sqlalchemy import Boolean, String, UniqueConstraint
 
 import src.config as config
 from src.db.models import Base, CleanPatient, ModelRun, Prediction, RawPatient
@@ -46,6 +46,12 @@ def test_clean_patient_links_to_raw_and_requires_a_target() -> None:
     fks = list(table.c.raw_id.foreign_keys)
     assert len(fks) == 1
     assert fks[0].column.table.name == "raw_patients"
+
+
+def test_clean_patient_flags_duplicates_without_deleting_them() -> None:
+    column = CleanPatient.__table__.c.is_duplicate
+    assert column.nullable is False
+    assert isinstance(column.type, Boolean)
 
 
 def test_prediction_links_to_model_run() -> None:

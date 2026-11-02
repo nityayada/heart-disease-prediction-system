@@ -1,0 +1,586 @@
+"""Cleaning rules for the raw UCI heart disease records.
+
+Every rule is a pure function over a pandas frame of *text* values (the shape
+``raw_patients`` produces). None of them touch the database, which makes the
+whole stage unit-testable without Postgres.
+
+Three invariants hold throughout:
+
+1. **No imputation.** Missing values stay as NA; filling them happens inside the
+   scikit-learn pipeline, fitted on the training split only.
+2. **No row deletion.** Rows are kept 1:1 with ``raw_patients``; duplicates are
+   flagged rather than dropped so nothing disappears silently.
+3. **Every change is logged.** ``CleaningLog`` records issue, action, reason and
+   the number of rows affected, which becomes ``reports/cleaning_log.md``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+import pandas as pd
+
+from src.config import (
+    BINARY_TARGET_COLUMN,
+    RAW_COLUMNS,
+    SOURCE_SITE_COLUMN,
+    TARGET_COLUMN,
+)
+
+# --- Schema knowledge ------------------------------------------------------
+
+FEATURES: tuple[str, ...] = tuple(column for column in RAW_COLUMNS if column != TARGET_COLUMN)
+
+INTEGER_COLUMNS: tuple[str, ...] = (
+    "age",
+    "sex",
+    "cp",
+    "fbs",
+    "restecg",
+    "exang",
+    "slope",
+    "ca",
+    "thal",
+    TARGET_COLUMN,
+)
+
+CONTINUOUS_COLUMNS: tuple[str, ...] = ("trestbps", "chol", "thalach", "oldpeak")
+
+# Tokens that mean "not measured". ``-9`` only appears in the archive's older,
+# non-processed files, but it is handled defensively so the loader can never
+# smuggle a sentinel into the analysis.
+PLACEHOLDERS: frozenset[str] = frozenset({"?", "-9", "-9.0", "", "nan", "NaN"})
+SENTINEL_TOKENS: frozenset[str] = frozenset({"-9", "-9.0"})
+
+# Columns where zero is physiologically impossible, so it must mean "missing".
+# Switzerland records every cholesterol value as 0 (123/123 rows).
+IMPOSSIBLE_ZERO_COLUMNS: tuple[str, ...] = ("chol", "trestbps", "thalach")
+
+ALLOWED_CODES: dict[str, set[int]] = {
+    "sex": {0, 1},
+    "cp": {1, 2, 3, 4},
+    "fbs": {0, 1},
+    "restecg": {0, 1, 2},
+    "exang": {0, 1},
+    "slope": {1, 2, 3},
+    "ca": {0, 1, 2, 3},
+    "thal": {3, 6, 7},
+    TARGET_COLUMN: {0, 1, 2, 3, 4},
+}
+
+# Generous plausibility windows: wide enough for any real patient in this
+# dataset, narrow enough to catch a parsing error. Observed ranges are
+# substantially inside them (age 28-77, chol 85-603, trestbps 80-200,
+# thalach 60-202, oldpeak -2.6-6.2).
+PLAUSIBLE_RANGES: dict[str, tuple[float, float]] = {
+    "age": (18, 100),
+    "trestbps": (60, 260),
+    "chol": (60, 700),
+    "thalach": (50, 230),
+    "oldpeak": (-5, 10),
+}
+
+OUTPUT_COLUMNS: tuple[str, ...] = (
+    "raw_id",
+    SOURCE_SITE_COLUMN,
+    *FEATURES,
+    BINARY_TARGET_COLUMN,
+    TARGET_COLUMN,
+    "is_duplicate",
+)
+
+
+class CleaningError(ValueError):
+    """Raised when the raw data violates an invariant we refuse to guess about."""
+
+
+# --- Logging ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CleaningLogEntry:
+    """One documented data decision (PRD DR-4)."""
+
+    issue: str
+    action: str
+    reason: str
+    rows_affected: int
+    cells_affected: int | None = None
+    columns: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "issue": self.issue,
+            "action": self.action,
+            "reason": self.reason,
+            "rows_affected": self.rows_affected,
+            "cells_affected": self.cells_affected,
+            "columns": list(self.columns),
+        }
+
+
+@dataclass
+class CleaningLog:
+    """Ordered collection of cleaning decisions plus machine-readable details."""
+
+    entries: list[CleaningLogEntry] = field(default_factory=list)
+    details: dict[str, Any] = field(default_factory=dict)
+    generated_at: str = field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+
+    def add(
+        self,
+        issue: str,
+        action: str,
+        reason: str,
+        rows_affected: int,
+        cells_affected: int | None = None,
+        columns: tuple[str, ...] = (),
+    ) -> None:
+        self.entries.append(
+            CleaningLogEntry(
+                issue=issue,
+                action=action,
+                reason=reason,
+                rows_affected=int(rows_affected),
+                cells_affected=None if cells_affected is None else int(cells_affected),
+                columns=tuple(columns),
+            )
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "generated_at": self.generated_at,
+            "summary": self.details,
+            "entries": [entry.to_dict() for entry in self.entries],
+        }
+
+    def to_markdown(self) -> str:
+        lines = [
+            "# Data cleaning log",
+            "",
+            "Generated by `src/cleaning.py`. Every decision below is applied by a",
+            "tested function in that module; nothing is edited by hand.",
+            "",
+            f"Generated at: `{self.generated_at}`",
+            "",
+        ]
+
+        summary = self.details
+        if summary:
+            lines += [
+                "| Property | Value |",
+                "|---|---|",
+                f"| Rows in | {summary.get('rows_in', '-')} |",
+                f"| Rows out | {summary.get('rows_out', '-')} |",
+                f"| Disease / healthy | {summary.get('target_disease', '-')} / "
+                f"{summary.get('target_healthy', '-')} |",
+                f"| Rows flagged as duplicates | {summary.get('duplicates_flagged', '-')} |",
+                "",
+            ]
+
+        lines += [
+            "| # | Issue | Action | Reason | Rows affected | Cells affected |",
+            "|---|---|---|---|---|---|",
+        ]
+        for index, entry in enumerate(self.entries, start=1):
+            cells = "-" if entry.cells_affected is None else str(entry.cells_affected)
+            lines.append(
+                f"| {index} | {entry.issue} | {entry.action} | {entry.reason} "
+                f"| {entry.rows_affected} | {cells} |"
+            )
+
+        missing_before = summary.get("missing_before")
+        missing_after = summary.get("missing_after")
+        if missing_before and missing_after:
+            lines += [
+                "",
+                "## Missing values before and after cleaning",
+                "",
+                "| Column | Before (`?`) | After (impossible zeros added) |",
+                "|---|---|---|",
+            ]
+            for column in FEATURES:
+                lines.append(
+                    f"| `{column}` | {missing_before.get(column, 0)} "
+                    f"| {missing_after.get(column, 0)} |"
+                )
+
+        outliers = summary.get("outliers") or {}
+        if outliers:
+            lines += [
+                "",
+                "## IQR outlier screen (values kept, not modified)",
+                "",
+                "| Column | Q1 | Q3 | Lower fence | Upper fence | Rows outside |",
+                "|---|---|---|---|---|---|",
+            ]
+            for column, stats in outliers.items():
+                lines.append(
+                    f"| `{column}` | {stats['q1']:.1f} | {stats['q3']:.1f} "
+                    f"| {stats['lower']:.1f} | {stats['upper']:.1f} | {stats['count']} |"
+                )
+
+        lines += [
+            "",
+            "## Invariants",
+            "",
+            "- No imputation is performed here; NA is preserved for the pipeline.",
+            "- No rows are deleted; duplicates are flagged with `is_duplicate`.",
+            "- No outlier is clipped or winsorised.",
+            "",
+        ]
+        return "\n".join(lines)
+
+
+# --- Individual rules ------------------------------------------------------
+
+
+def validate_structure(raw: pd.DataFrame) -> pd.DataFrame:
+    """Check that the frame has the columns cleaning depends on."""
+    required = {"raw_id", SOURCE_SITE_COLUMN, *FEATURES, TARGET_COLUMN}
+    missing = required - set(raw.columns)
+    if missing:
+        raise CleaningError(f"Raw frame is missing required columns: {sorted(missing)}")
+    if raw.empty:
+        raise CleaningError("Raw frame is empty; run `make load` first")
+    return raw
+
+
+def normalize_placeholders(frame: pd.DataFrame, log: CleaningLog) -> pd.DataFrame:
+    """Convert placeholder tokens (``?``, ``-9``) to NA."""
+    data = frame.copy()
+    row_hits = pd.Series(False, index=data.index)
+    cells = 0
+    sentinel_rows = pd.Series(False, index=data.index)
+
+    for column in (*FEATURES, TARGET_COLUMN):
+        values = data[column]
+        mask = values.notna() & values.isin(PLACEHOLDERS)
+        if mask.any():
+            cells += int(mask.sum())
+            row_hits |= mask
+            sentinel_rows |= values.notna() & values.isin(SENTINEL_TOKENS)
+            data[column] = values.mask(mask, pd.NA)
+
+    if cells:
+        log.add(
+            issue="Missing-value placeholders",
+            action="Convert `?` and `-9` to NULL",
+            reason=(
+                "The UCI files encode an unmeasured value as `?`; older variants of "
+                "the same archive use `-9`. Both would otherwise be read as numbers."
+            ),
+            rows_affected=int(row_hits.sum()),
+            cells_affected=cells,
+            columns=tuple(FEATURES) + (TARGET_COLUMN,),
+        )
+
+    if sentinel_rows.any():
+        log.add(
+            issue="Negative sentinel values",
+            action="Treat `-9` as missing",
+            reason="`-9` cannot be a clinical measurement and marks an absent value.",
+            rows_affected=int(sentinel_rows.sum()),
+            cells_affected=int(sentinel_rows.sum()),
+        )
+    return data
+
+
+def cast_dtypes(frame: pd.DataFrame, log: CleaningLog) -> pd.DataFrame:
+    """Cast text to integers or floats, tolerating the two source formats.
+
+    Cleveland writes every value as a float (``63.0``) while the other three
+    sites write integers (``28``). Both describe the same number, so the cast is
+    lossless — and we prove it by rejecting any fractional value in a column
+    that is supposed to be integer-coded.
+    """
+    data = frame.copy()
+    fractional: list[str] = []
+
+    for column in INTEGER_COLUMNS:
+        numeric = pd.to_numeric(data[column], errors="coerce")
+        bad = numeric.notna() & (numeric % 1 != 0)
+        if bad.any():
+            preview = data.loc[bad, column].head().tolist()
+            fractional.append(f"{column}: {preview}")
+
+    if fractional:
+        raise CleaningError(
+            "Integer-coded columns contain fractional values: " + "; ".join(fractional)
+        )
+
+    reformatted = pd.Series(False, index=data.index)
+    for column in INTEGER_COLUMNS:
+        text = data[column].astype("string")
+        reformatted |= text.notna() & text.str.endswith(".0")
+        data[column] = pd.to_numeric(data[column], errors="coerce").astype("Int64")
+
+    for column in CONTINUOUS_COLUMNS:
+        data[column] = pd.to_numeric(data[column], errors="coerce").astype("float64")
+
+    log.add(
+        issue="Inconsistent numeric formatting",
+        action="Cast integer-coded columns to integers, continuous to floats",
+        reason=(
+            "Cleveland stores `63.0` where the other sites store `28`. No fractional "
+            "value exists in any integer-coded column, so the cast loses nothing."
+        ),
+        rows_affected=int(reformatted.sum()),
+        cells_affected=int(reformatted.sum()),
+    )
+    return data
+
+
+def fix_impossible_zeros(frame: pd.DataFrame, log: CleaningLog) -> pd.DataFrame:
+    """Treat physiologically impossible zeros as missing."""
+    data = frame.copy()
+    for column in IMPOSSIBLE_ZERO_COLUMNS:
+        zeros = data[column].notna() & (data[column] == 0)
+        count = int(zeros.sum())
+        if not count:
+            continue
+        by_site = data.loc[zeros, SOURCE_SITE_COLUMN].value_counts().to_dict()
+        detail = ", ".join(f"{site}: {n}" for site, n in sorted(by_site.items()))
+        data[column] = data[column].mask(zeros, pd.NA)
+        log.add(
+            issue=f"Impossible zero in `{column}`",
+            action="Treat 0 as missing (NULL)",
+            reason=(
+                f"A measured {column} of 0 is not physiologically possible. "
+                f"Distribution by site: {detail}."
+            ),
+            rows_affected=count,
+            cells_affected=count,
+            columns=(column,),
+        )
+    return data
+
+
+def add_binary_target(frame: pd.DataFrame, log: CleaningLog) -> pd.DataFrame:
+    """Replace severity 0-4 with a binary disease indicator."""
+    data = frame.copy()
+    if data[TARGET_COLUMN].isna().any():
+        raise CleaningError("Target `num` has missing values; cannot binarise")
+
+    data[BINARY_TARGET_COLUMN] = (data[TARGET_COLUMN] > 0).astype("Int64")
+    disease = int(data[BINARY_TARGET_COLUMN].sum())
+    log.add(
+        issue="Severity-coded target",
+        action="Binarise `num`: 0 -> 0, 1-4 -> 1",
+        reason=(
+            "The task is disease presence, not severity; the original 0-4 value is "
+            "kept in `num` for error analysis."
+        ),
+        rows_affected=len(data),
+        columns=(TARGET_COLUMN, BINARY_TARGET_COLUMN),
+    )
+    log.details["target_disease"] = disease
+    log.details["target_healthy"] = len(data) - disease
+    return data
+
+
+def flag_duplicates(frame: pd.DataFrame, log: CleaningLog) -> pd.DataFrame:
+    """Flag exact duplicate records instead of deleting them."""
+    data = frame.copy()
+    keys = [*FEATURES, TARGET_COLUMN]
+    duplicate = data.duplicated(subset=keys, keep="first")
+    data["is_duplicate"] = duplicate.astype(bool)
+
+    log.add(
+        issue="Exact duplicate records",
+        action="Flag with `is_duplicate`, keep both rows",
+        reason=(
+            "Two identical records would be double-counted if kept unflagged during "
+            "cross-validation, but deleting them would break the 1:1 link to "
+            "`raw_patients`."
+        ),
+        rows_affected=int(duplicate.sum()),
+        columns=tuple(keys),
+    )
+
+    conflicts = data.groupby(keys[:-1], dropna=False, observed=True)[TARGET_COLUMN].nunique()
+    conflicting = int((conflicts > 1).sum())
+    log.details["duplicates_flagged"] = int(duplicate.sum())
+    log.details["conflicting_duplicate_groups"] = conflicting
+    if conflicting:
+        log.add(
+            issue="Identical features with different targets",
+            action="Flag for manual review",
+            reason="Identical predictor values disagree about the label; no safe automatic rule.",
+            rows_affected=conflicting,
+        )
+    return data
+
+
+def outlier_report(frame: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """Return IQR fences and out-of-fence counts for continuous features."""
+    report: dict[str, dict[str, float]] = {}
+    for column in CONTINUOUS_COLUMNS:
+        values = frame[column].dropna()
+        if values.empty:
+            continue
+        q1 = float(values.quantile(0.25))
+        q3 = float(values.quantile(0.75))
+        iqr = q3 - q1
+        lower, upper = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+        count = int(((values < lower) | (values > upper)).sum())
+        report[column] = {
+            "q1": q1,
+            "q3": q3,
+            "lower": lower,
+            "upper": upper,
+            "count": count,
+        }
+    return report
+
+
+def log_outliers(frame: pd.DataFrame, log: CleaningLog) -> None:
+    """Record the outlier screen without changing any value."""
+    report = outlier_report(frame)
+    log.details["outliers"] = report
+    total = sum(int(stats["count"]) for stats in report.values())
+    log.add(
+        issue="Distribution outliers (IQR rule)",
+        action="Report only; no clipping or winsorising",
+        reason=(
+            f"{total} values fall outside 1.5 x IQR. They look like real patients "
+            "(e.g. a high cholesterol reading), not data-entry errors, and the "
+            "scaling step in the modelling pipeline is robust to them."
+        ),
+        rows_affected=total,
+        columns=CONTINUOUS_COLUMNS,
+    )
+
+
+def log_negative_oldpeak(frame: pd.DataFrame, log: CleaningLog) -> None:
+    """Record negative ST depression values, which are kept as measured."""
+    negative = frame["oldpeak"].notna() & (frame["oldpeak"] < 0)
+    count = int(negative.sum())
+    if not count:
+        return
+    by_site = frame.loc[negative, SOURCE_SITE_COLUMN].value_counts().to_dict()
+    detail = ", ".join(f"{site}: {n}" for site, n in sorted(by_site.items()))
+    log.add(
+        issue="Negative `oldpeak` values",
+        action="Keep as measured",
+        reason=(
+            "Negative ST depression (ST elevation) is physiologically possible and "
+            f"the pattern is site-specific ({detail}), which points to a measurement "
+            "convention rather than a typo. Values are left untouched."
+        ),
+        rows_affected=count,
+        cells_affected=count,
+        columns=("oldpeak",),
+    )
+
+
+def validate_values(frame: pd.DataFrame) -> None:
+    """Reject codes and ranges that fall outside the documented schema."""
+    problems: list[str] = []
+
+    for column, allowed in ALLOWED_CODES.items():
+        values = frame[column].dropna()
+        unexpected = sorted(set(values.astype(int)) - allowed)
+        if unexpected:
+            problems.append(f"{column}: unexpected codes {unexpected} (allowed {sorted(allowed)})")
+
+    for column, (low, high) in PLAUSIBLE_RANGES.items():
+        values = frame[column].dropna()
+        if values.empty:
+            continue
+        outside = values[(values < low) | (values > high)]
+        if len(outside):
+            problems.append(
+                f"{column}: {len(outside)} value(s) outside [{low}, {high}], "
+                f"e.g. {sorted(outside.head().tolist())}"
+            )
+
+    if problems:
+        raise CleaningError("Data violates the documented schema: " + "; ".join(problems))
+
+
+def log_validation(frame: pd.DataFrame, log: CleaningLog) -> None:
+    """Record that the schema checks ran and passed."""
+    log.add(
+        issue="Undocumented category codes",
+        action="Validate against the UCI codebook",
+        reason=(
+            "Codes remain within the documented sets "
+            "(cp 1-4, restecg 0-2, slope 1-3, ca 0-3, thal 3/6/7, sex/fbs/exang 0-1)."
+        ),
+        rows_affected=0,
+        columns=tuple(ALLOWED_CODES),
+    )
+    log.add(
+        issue="Implausible measurements",
+        action="Validate against physiological ranges",
+        reason="All continuous values fall inside the plausibility windows.",
+        rows_affected=0,
+        columns=tuple(PLAUSIBLE_RANGES),
+    )
+
+
+def log_high_missingness(frame: pd.DataFrame, log: CleaningLog) -> None:
+    """Record why the sparsely populated columns are retained."""
+    columns = ("ca", "thal", "slope")
+    counts = {column: int(frame[column].isna().sum()) for column in columns}
+    cells = sum(counts.values())
+    detail = ", ".join(f"{column}: {count}/{len(frame)}" for column, count in counts.items())
+    log.add(
+        issue="High-missingness columns (`ca`, `thal`, `slope`)",
+        action="Retain the columns, keep NA, add missing indicators in the pipeline",
+        reason=(
+            f"Missing counts after cleaning — {detail}. These are clinically meaningful "
+            "predictors that Cleveland measures almost completely; dropping them would "
+            "delete real information. Missingness is itself informative, though it acts "
+            "as a site proxy, so Phase 3 evaluates pipelines with and without the "
+            "indicators."
+        ),
+        rows_affected=int(frame[list(columns)].isna().any(axis=1).sum()),
+        cells_affected=cells,
+        columns=columns,
+    )
+
+
+def missing_counts(frame: pd.DataFrame) -> dict[str, int]:
+    """Number of missing values per feature."""
+    return {column: int(frame[column].isna().sum()) for column in FEATURES}
+
+
+def placeholder_counts(frame: pd.DataFrame) -> dict[str, int]:
+    """Number of placeholder tokens per feature, before normalisation."""
+    return {column: int(frame[column].isin(PLACEHOLDERS).sum()) for column in FEATURES}
+
+
+# --- Orchestration ---------------------------------------------------------
+
+
+def run_cleaning(raw: pd.DataFrame) -> tuple[pd.DataFrame, CleaningLog]:
+    """Apply every rule in order and return the cleaned frame plus its log."""
+    frame = validate_structure(raw)
+    log = CleaningLog()
+    log.details["rows_in"] = int(len(frame))
+    log.details["missing_before"] = placeholder_counts(frame)
+
+    frame = normalize_placeholders(frame, log)
+    frame = cast_dtypes(frame, log)
+    frame = fix_impossible_zeros(frame, log)
+    frame = add_binary_target(frame, log)
+    frame = flag_duplicates(frame, log)
+
+    log_negative_oldpeak(frame, log)
+    log_outliers(frame, log)
+    log_high_missingness(frame, log)
+
+    validate_values(frame)
+    log_validation(frame, log)
+
+    cleaned = frame[list(OUTPUT_COLUMNS)]
+
+    log.details["rows_out"] = int(len(cleaned))
+    log.details["missing_after"] = missing_counts(cleaned)
+    return cleaned, log

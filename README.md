@@ -14,7 +14,7 @@ form into a risk estimate with an explanation.
 | Phase | Scope | State |
 |---|---|---|
 | 1 | Setup, Python environment, Postgres, raw ingestion | ingestion verified (920 rows) |
-| 2 | EDA and cleaning with a cleaning log | not started |
+| 2 | EDA and cleaning with a cleaning log | cleaned 920 rows, 11 logged decisions |
 | 3 | Preprocessing pipeline and baselines | not started |
 | 4 | Random Forest / XGBoost and tuning | not started |
 | 5 | Evaluation, leave-one-site-out, SHAP | not started |
@@ -46,6 +46,8 @@ make init-db              # create the four tables
 make ingest               # download the four UCI files and audit them
 make load                 # load them into raw_patients
 make verify               # row counts per site must match UCI documentation
+make clean-data           # build clean_patients and reports/cleaning_log.md
+make notebooks            # re-execute the notebooks and regenerate figures
 make test
 ```
 
@@ -57,16 +59,42 @@ survives in the `pgdata` volume.
 ```
 src/config.py         paths, settings, dataset constants
 src/ingest.py         download, extract and structurally audit the raw files
+src/cleaning.py       cleaning rules, decision log and missingness report
 src/db/models.py      ORM models for the four tables
 src/db/load_raw.py    idempotent load of raw files into raw_patients
+src/db/load_clean.py  raw -> clean round-trip, CSV export and report writing
 src/db/session.py     engine, session factory, schema bootstrap
-tests/                unit tests for config, schema, ingestion and loading
+notebooks/            01_eda and 02_cleaning (thin wrappers around src/)
+tests/                unit and integration tests for every stage above
 data/raw/             original UCI files, never edited
 reports/              cleaning log, metrics and figures
 models/               saved pipeline and metadata
 ```
 
+## Data cleaning in one table
+
+| Issue | Decision | Rows |
+|---|---|---|
+| `?` placeholders | → NULL | 621 |
+| `chol = 0` (impossible) | → NULL | 172 |
+| `trestbps = 0` (impossible) | → NULL | 1 |
+| `63.0` vs `28` formatting | cast to integers, lossless | 303 |
+| Severity `num` 0-4 | binarise: `num > 0` → 1 | 920 |
+| Exact duplicates | flagged, not deleted | 2 |
+| Negative `oldpeak` | kept as measured | 12 |
+| IQR outliers | reported, never clipped | 68 |
+
+No imputation happens in the data layer: missing values stay NULL so that the
+modelling pipeline can fit them on training data only. Full reasoning is in
+[`reports/cleaning_log.md`](reports/cleaning_log.md).
+
 ## Limitations
 
-Small dataset (920 rows), strong site-to-site distribution shift, and no
-clinical validation. Results are indicative, not diagnostic.
+- **Small dataset:** 920 records, only 299 with every feature measured.
+- **Severe site shift:** disease prevalence ranges from 36.1% (Hungarian) to
+  93.5% (Switzerland, with just 8 healthy patients). A pooled model partly learns
+  hospital identity, so leave-one-site-out results are reported with their raw
+  confusion counts.
+- **Missingness is not random:** `ca` is 66% missing and its absence identifies
+  "not Cleveland" with 98.5% accuracy, making missing indicators a site proxy.
+- **No clinical validation.** Results are indicative, not diagnostic.
