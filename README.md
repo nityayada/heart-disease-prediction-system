@@ -9,6 +9,17 @@ form into a risk estimate with an explanation.
 > **Disclaimer:** This is an educational project. It is **not** a medical
 > device and must not be used for diagnosis, treatment or any clinical decision.
 
+## Key results
+
+- **0.935 ROC-AUC / 0.931 recall / 0.841 precision** on 184 held-out patients,
+  at the validated threshold of 0.41.
+- **0.866 ROC-AUC under leave-one-site-out** across four hospitals, against
+  0.935 pooled — the honest estimate of transfer to a new site.
+- **Logistic regression beat Random Forest and XGBoost** on both holdout and
+  transfer, so the simpler model ships.
+- The gap is explained: 920 rows, heavy site shift (36% to 93.5% prevalence) and
+  non-random missingness. The model is a demonstration, not a screening tool.
+
 ## Status
 
 | Phase | Scope | State |
@@ -19,12 +30,34 @@ form into a risk estimate with an explanation.
 | 4 | Random Forest / XGBoost and tuning | 3 tuned families, recall-oriented thresholds |
 | 5 | Evaluation, leave-one-site-out, SHAP | holdout 0.935 ROC-AUC, LOSO 0.866; logistic chosen |
 | 6 | FastAPI web application | form, result page, JSON API, prediction logging; 190 tests |
-| 7 | Documentation and polish | not started |
+| 7 | Documentation and polish | README, architecture, pinned requirements, lessons learned |
 
 ## Stack
 
 Python 3.11, pandas/NumPy, scikit-learn, XGBoost, SHAP, PostgreSQL 16 +
 SQLAlchemy 2.x, FastAPI + Jinja2, pytest, ruff/black.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[UCI archive<br/>4 site files] --> B[(raw_patients<br/>920 rows, VARCHAR)]
+    B --> C[Cleaning<br/>11 logged rules]
+    C --> D[(clean_patients<br/>920 rows, typed)]
+    D --> E[Stratified split<br/>734 train / 184 test]
+    E --> F[Preprocessing pipeline<br/>impute, scale, one-hot]
+    F --> G[LR / RF / XGBoost<br/>5-fold CV + tuning]
+    G --> H[Holdout + LOSO<br/>thresholds + SHAP]
+    H --> I[best_pipeline.joblib<br/>model_metadata.json]
+    I --> J[FastAPI<br/>HTML + JSON]
+    D --> J
+    J --> K[(predictions)]
+```
+
+Preprocessing is part of the saved pipeline, so the web app and the holdout
+evaluation apply exactly the same imputation, scaling and encoding. The split is
+written to `models/split.json` and the reported metrics always name the fit they
+came from.
 
 ## Data
 
@@ -58,6 +91,13 @@ make test
 `make help` lists every target. Stop the database with `make db-down`; data
 survives in the `pgdata` volume.
 
+The Makefile is the reproducible path: `make train` and `make tune` log every
+run to `model_runs`, and `make evaluate` writes the two artefacts the app loads.
+Tuning and leave-one-site-out dominate the runtime. To install without uv, use
+the pinned export `pip install -r requirements.txt`; regenerate it with
+`make requirements`. The test and notebook tools live in the `dev` dependency
+group (`uv sync` installs them by default).
+
 ## Repository layout
 
 ```
@@ -81,8 +121,9 @@ app/static/           stylesheet for the form and result page
 notebooks/            01_eda, 02_cleaning, 03_modeling, 04_tuning, 05_evaluation
 tests/                unit and integration tests for every stage above
 data/raw/             original UCI files, never edited
-reports/              cleaning log, metrics and figures
+reports/              cleaning log, metrics, figures and screenshots
 models/               best_pipeline.joblib (gitignored) and model_metadata.json
+requirements.txt      pinned runtime export of uv.lock
 ```
 
 ## Data cleaning in one table
@@ -318,6 +359,32 @@ Malformed JSON returns `400`. A warm prediction (including SHAP) takes roughly
 `missingindicator_chol`) back to the 13 clinical features before showing them,
 and `app/main.py` reads the decision threshold from metadata rather than
 hard-coding 0.5. The app never refits anything at request time.
+
+## Lessons learned
+
+- **Imputation tuning was noise; missingness treatment was not.** Median, KNN
+  and iterative imputation landed within 0.002 ROC-AUC, but adding missing
+  indicators moved the score by about 0.015. On this dataset the fact that a
+  value is absent carries more information than the guessed value.
+- **Complexity did not pay.** Tuned Random Forest and XGBoost stayed inside one
+  fold's standard deviation of logistic regression on pooled CV, then lost on
+  both the holdout and leave-one-site-out. With 734 training rows and 13 coarse
+  features, the simpler model was the right default.
+- **Pooled CV flatters transfer.** The same model scored 0.935 on the random
+  holdout and 0.866 when a whole hospital was held out, with 0.73-0.74 on the
+  two smallest sites. Both numbers belong in the report; only the second one
+  answers "what happens at a new hospital?".
+- **The decision threshold is a product decision.** At 0.5 the model misses more
+  diseased patients; at 0.41 it recovers recall for a small precision cost. The
+  rule — highest precision subject to out-of-fold recall >= 0.90 — was fixed
+  before looking, and the app reads the resulting value from metadata instead of
+  hard-coding 0.5.
+- **Small samples make close rankings meaningless.** The bootstrap interval for
+  the winning ROC-AUC spans roughly 0.90-0.97. The project reports intervals and
+  confusion counts rather than treating a 0.006 difference as a result.
+- **Explainability is not causality.** SHAP says which inputs moved this
+  model's output, not which measurements caused the disease. The result page
+  says so explicitly.
 
 ## Limitations
 

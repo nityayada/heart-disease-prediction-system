@@ -1,7 +1,7 @@
 PY := .venv/bin/python
 COMPOSE := docker compose
 
-.PHONY: help setup db db-down db-shell db-check init-db ingest load verify clean-data train tune evaluate app notebooks test lint format dirs
+.PHONY: help setup db db-down db-shell db-check init-db ingest load verify clean-data train tune evaluate app notebooks requirements test lint format dirs
 
 help:
 	@echo "setup      Install Python 3.11 dependencies with uv"
@@ -18,6 +18,7 @@ help:
 	@echo "tune       Tune LR, Random Forest and XGBoost and select thresholds"
 	@echo "evaluate   Score the holdout, run leave-one-site-out and SHAP"
 	@echo "app        Serve the FastAPI web app on http://127.0.0.1:8000"
+	@echo "requirements  Re-export the pinned runtime requirements from uv.lock"
 	@echo "notebooks  Execute the notebooks and regenerate figures"
 	@echo "test       Run the test suite"
 	@echo "lint       Run ruff and black in check mode"
@@ -67,6 +68,9 @@ evaluate:
 
 app:
 	$(PY) -m uvicorn app.main:app --reload --port 8000
+
+requirements:
+	uv export --no-dev --no-emit-project --format requirements-txt --no-hashes -o requirements.txt
 
 notebooks:
 	$(PY) -m jupyter nbconvert --to notebook --execute --inplace notebooks/01_eda.ipynb notebooks/02_cleaning.ipynb notebooks/03_modeling.ipynb notebooks/04_tuning.ipynb notebooks/05_evaluation.ipynb
