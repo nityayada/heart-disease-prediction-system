@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+
+{% block title %}Result &middot; Heart disease risk{% endblock %}
+
+{% block content %}
+<section class="result-hero risk-{{ risk }}">
+  <p class="eyebrow">Estimated probability of heart disease</p>
+  <p class="probability">{{ percent }}<span class="percent-sign">%</span></p>
+  <p class="risk-label">{{ risk|capitalize }} risk</p>
+  <p class="verdict">
+    {% if positive %}
+    At or above the model&rsquo;s decision threshold of {{ threshold_percent }}%.
+    {% else %}
+    Below the model&rsquo;s decision threshold of {{ threshold_percent }}%.
+    {% endif %}
+  </p>
+
+  <div
+    class="meter"
+    role="img"
+    aria-label="Probability {{ percent }} percent, decision threshold {{ threshold_percent }} percent"
+  >
+    <div class="meter-fill risk-{{ risk }}" style="width: {{ percent }}%"></div>
+    <div class="meter-threshold" style="left: {{ threshold_percent }}%"></div>
+  </div>
+  <div class="meter-scale" aria-hidden="true">
+    <span>0%</span>
+    <span>threshold {{ threshold_percent }}%</span>
+    <span>100%</span>
+  </div>
+</section>
+
+<section class="card">
+  <h2>What pushed this estimate</h2>
+  <p class="hint">
+    SHAP contributions for this patient, grouped back to the original clinical
+    features. Positive values push the estimate up, negative values push it down.
+    These explain the model, not the patient&rsquo;s biology.
+  </p>
+  <ul class="factors">
+    {% for factor in factors %}
+    <li class="factor">
+      <div class="factor-head">
+        <span class="factor-label">{{ factor.label }}</span>
+        <span class="factor-detail">{{ factor.detail }}</span>
+        <span class="factor-value {{ 'up' if factor.direction == 'increases' else 'down' }}">
+          {{ "%+.2f"|format(factor.contribution) }}
+        </span>
+      </div>
+      <div class="factor-track">
+        <span
+          class="factor-bar {{ 'up' if factor.direction == 'increases' else 'down' }}"
+          style="width: {{ factor.width }}%"
+        ></span>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="card subdued">
+  <h2>About this estimate</h2>
+  <dl class="meta">
+    <div><dt>Model</dt><dd>{{ model.model_name }}</dd></div>
+    <div><dt>Decision threshold</dt><dd>{{ (model.threshold * 100)|round(1) }}%</dd></div>
+    {% if model.holdout_recall is not none %}
+    <div><dt>Recall on held-out patients</dt><dd>{{ (model.holdout_recall * 100)|round(1) }}%</dd></div>
+    {% endif %}
+    {% if model.holdout_roc_auc is not none %}
+    <div><dt>ROC-AUC on held-out patients</dt><dd>{{ "%.3f"|format(model.holdout_roc_auc) }}</dd></div>
+    {% endif %}
+    {% if model.trained_rows is not none %}
+    <div><dt>Trained on</dt><dd>{{ model.trained_rows }} patients</dd></div>
+    {% endif %}
+  </dl>
+  <p class="fine-print">
+    The held-out numbers come from the 184 patients that were never used to fit
+    the reported model. They are a small sample, and performance drops when the
+    model is applied to a hospital it has not seen.
+  </p>
+</section>
+
+<div class="form-actions">
+  <a class="button" href="/">Assess another patient</a>
+</div>
+{% endblock %}

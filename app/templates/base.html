@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Educational heart disease risk estimate from the UCI dataset." />
+    <title>{% block title %}Heart disease risk{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">&#9829;</span>
+        Heart Risk <span class="brand-suffix">demo</span>
+      </a>
+      <nav aria-label="Main">
+        <a href="/">New assessment</a>
+      </nav>
+    </header>
+
+    <main id="main" class="container">
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="site-footer">
+      <p class="disclaimer"><strong>Disclaimer.</strong> {{ disclaimer }}</p>
+    </footer>
+  </body>
+</html>

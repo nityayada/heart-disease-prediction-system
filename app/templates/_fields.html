@@ -1,0 +1,46 @@
+{# Form field macros. Imported with context so they can see `values` and `errors`. #}
+
+{% macro number(name, label, unit="", minimum=None, maximum=None, step="any", required=True, placeholder="") %}
+<div class="field">
+  <label for="{{ name }}">
+    {{ label }}
+    {% if unit %}<span class="unit">{{ unit }}</span>{% endif %}
+    {% if not required %}<span class="optional">optional</span>{% endif %}
+  </label>
+  <input
+    id="{{ name }}"
+    name="{{ name }}"
+    type="number"
+    {% if minimum is not none %}min="{{ minimum }}"{% endif %}
+    {% if maximum is not none %}max="{{ maximum }}"{% endif %}
+    step="{{ step }}"
+    {% if placeholder %}placeholder="{{ placeholder }}"{% endif %}
+    {% if required %}required{% endif %}
+    {% if errors.get(name) %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}
+    value="{{ values.get(name, '') }}"
+  />
+  {% if errors.get(name) %}<p class="field-error" id="{{ name }}-error">{{ errors.get(name) }}</p>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro select(name, label, options, required=True, hint="") %}
+<div class="field">
+  <label for="{{ name }}">
+    {{ label }}
+    {% if not required %}<span class="optional">optional</span>{% endif %}
+  </label>
+  <select
+    id="{{ name }}"
+    name="{{ name }}"
+    {% if required %}required{% endif %}
+    {% if errors.get(name) %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}
+  >
+    <option value="">{% if required %}Select&hellip;{% else %}Not recorded{% endif %}</option>
+    {% for value, text in options %}
+    <option value="{{ value }}" {% if values.get(name, '')|string == value|string %}selected{% endif %}>{{ text }}</option>
+    {% endfor %}
+  </select>
+  {% if hint %}<p class="hint">{{ hint }}</p>{% endif %}
+  {% if errors.get(name) %}<p class="field-error" id="{{ name }}-error">{{ errors.get(name) }}</p>{% endif %}
+</div>
+{% endmacro %}

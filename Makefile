@@ -1,7 +1,7 @@
 PY := .venv/bin/python
 COMPOSE := docker compose
 
-.PHONY: help setup db db-down db-shell db-check init-db ingest load verify clean-data train tune evaluate notebooks test lint format dirs
+.PHONY: help setup db db-down db-shell db-check init-db ingest load verify clean-data train tune evaluate app notebooks test lint format dirs
 
 help:
 	@echo "setup      Install Python 3.11 dependencies with uv"
@@ -17,6 +17,7 @@ help:
 	@echo "train      Cross-validate the baselines on the training partition"
 	@echo "tune       Tune LR, Random Forest and XGBoost and select thresholds"
 	@echo "evaluate   Score the holdout, run leave-one-site-out and SHAP"
+	@echo "app        Serve the FastAPI web app on http://127.0.0.1:8000"
 	@echo "notebooks  Execute the notebooks and regenerate figures"
 	@echo "test       Run the test suite"
 	@echo "lint       Run ruff and black in check mode"
@@ -64,6 +65,9 @@ tune:
 evaluate:
 	$(PY) -m src.evaluate
 
+app:
+	$(PY) -m uvicorn app.main:app --reload --port 8000
+
 notebooks:
 	$(PY) -m jupyter nbconvert --to notebook --execute --inplace notebooks/01_eda.ipynb notebooks/02_cleaning.ipynb notebooks/03_modeling.ipynb notebooks/04_tuning.ipynb notebooks/05_evaluation.ipynb
 
@@ -71,12 +75,12 @@ test:
 	$(PY) -m pytest
 
 lint:
-	$(PY) -m ruff check src tests
-	$(PY) -m black --check src tests
+	$(PY) -m ruff check src tests app
+	$(PY) -m black --check src tests app
 
 format:
-	$(PY) -m ruff check --fix src tests
-	$(PY) -m black src tests
+	$(PY) -m ruff check --fix src tests app
+	$(PY) -m black src tests app
 
 dirs:
 	$(PY) -c "import src.config as c; c.ensure_directories()"

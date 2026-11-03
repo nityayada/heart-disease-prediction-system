@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "_fields.html" import number, select with context %}
+
+{% block title %}New assessment &middot; Heart disease risk{% endblock %}
+
+{% block content %}
+<section class="intro">
+  <h1>Estimate heart disease risk</h1>
+  <p>
+    Enter the 13 clinical measurements used by the model. The estimate is a
+    probability, not a diagnosis, and it comes from a small public dataset
+    collected between 1981 and 1988.
+  </p>
+</section>
+
+{% if errors %}
+<div class="alert alert-error" role="alert">
+  <h2>Check the form</h2>
+  <ul>
+    {% for field, message in errors.items() %}
+    <li><strong>{{ field|replace('_', ' ')|title }}:</strong> {{ message }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<form class="card form" action="/predict" method="post">
+  <fieldset>
+    <legend>Patient</legend>
+    <div class="grid grid-3">
+      {{ number("age", "Age", "years", 18, 100, 1) }}
+      {{ select("sex", "Sex", [(0, "Female"), (1, "Male")]) }}
+      {{ select("cp", "Chest pain type", [(1, "Typical angina"), (2, "Atypical angina"), (3, "Non-anginal pain"), (4, "Asymptomatic")]) }}
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Measurements at rest</legend>
+    <div class="grid grid-3">
+      {{ number("trestbps", "Resting blood pressure", "mm Hg", 80, 250, 1) }}
+      {{ number("chol", "Cholesterol", "mg/dl", 100, 600, 1, required=False, placeholder="Leave blank if unknown") }}
+      {{ select("fbs", "Fasting blood sugar", [(0, "120 mg/dl or below"), (1, "Above 120 mg/dl")]) }}
+      {{ select("restecg", "Resting ECG", [(0, "Normal"), (1, "ST-T abnormality"), (2, "Left ventricular hypertrophy")]) }}
+      {{ select("thal", "Thalassemia", [(3, "Normal"), (6, "Fixed defect"), (7, "Reversible defect")], required=False) }}
+      {{ select("ca", "Major vessels coloured", [(0, "None"), (1, "One"), (2, "Two"), (3, "Three")], required=False) }}
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Exercise test</legend>
+    <div class="grid grid-3">
+      {{ number("thalach", "Maximum heart rate", "bpm", 60, 220, 1) }}
+      {{ number("oldpeak", "ST depression (oldpeak)", "mm", -3, 7, 0.1) }}
+      {{ select("slope", "ST segment slope", [(1, "Upsloping"), (2, "Flat"), (3, "Downsloping")]) }}
+      {{ select("exang", "Exercise-induced angina", [(0, "No"), (1, "Yes")]) }}
+    </div>
+  </fieldset>
+
+  <p class="hint form-note">
+    Fields marked optional may be left blank. The model was trained with missing
+    values and treats missingness as information, so guessing is worse than
+    leaving them empty.
+  </p>
+
+  <div class="form-actions">
+    <button type="submit" class="button">Estimate risk</button>
+    <span class="hint">Usually well under half a second.</span>
+  </div>
+</form>
+{% endblock %}

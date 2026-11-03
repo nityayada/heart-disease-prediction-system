@@ -18,7 +18,7 @@ form into a risk estimate with an explanation.
 | 3 | Preprocessing pipeline and baselines | 7 CV runs, 100 tests green |
 | 4 | Random Forest / XGBoost and tuning | 3 tuned families, recall-oriented thresholds |
 | 5 | Evaluation, leave-one-site-out, SHAP | holdout 0.935 ROC-AUC, LOSO 0.866; logistic chosen |
-| 6 | FastAPI web application | not started |
+| 6 | FastAPI web application | form, result page, JSON API, prediction logging; 190 tests |
 | 7 | Documentation and polish | not started |
 
 ## Stack
@@ -50,6 +50,7 @@ make clean-data           # build clean_patients and reports/cleaning_log.md
 make train                # cross-validate the baselines on the training split
 make tune                 # tune LR/RF/XGBoost and select decision thresholds
 make evaluate             # score the holdout, run LOSO and SHAP, save the model
+make app                  # serve the web app on http://127.0.0.1:8000
 make notebooks            # re-execute the notebooks and regenerate figures
 make test
 ```
@@ -72,6 +73,11 @@ src/features.py       feature groups and the leak-free preprocessing pipeline
 src/train.py          cross-validated baseline matrix, metrics, run logging
 src/tune.py           randomised search and recall-oriented threshold selection
 src/evaluate.py       holdout metrics, leave-one-site-out, SHAP, final model choice
+app/main.py           FastAPI application: routes, payload parsing, logging
+app/schemas.py        Pydantic input ranges and the JSON response contract
+app/predictor.py      model loading, risk bands, grouped SHAP explanations
+app/templates/        Jinja2 form, result page and shared layout
+app/static/           stylesheet for the form and result page
 notebooks/            01_eda, 02_cleaning, 03_modeling, 04_tuning, 05_evaluation
 tests/                unit and integration tests for every stage above
 data/raw/             original UCI files, never edited
@@ -224,6 +230,95 @@ Artefacts: [`reports/test_metrics.csv`](reports/test_metrics.csv),
 matrices, ROC/PR curves, calibration, global SHAP and individual explanations.
 Reproduce with `make evaluate`.
 
+## Web application (Phase 6)
+
+`make app` serves a FastAPI application on <http://127.0.0.1:8000>. The app
+loads `models/best_pipeline.joblib` and `models/model_metadata.json` once at
+startup, so it fails fast with a pointer to `make evaluate` if the artefacts are
+missing. Every prediction is written to the `predictions` table; the rest of the
+page keeps working if PostgreSQL is down.
+
+![Prediction form](reports/screenshots/app_form.png)
+
+The form asks for the 13 model inputs with clinical labels and units. `chol`,
+`ca` and `thal` are optional — they are the high-missingness columns, and
+leaving them blank sends `NULL` through the same imputation the model was
+trained with instead of forcing a guess. All other fields are required and
+validated on both sides: HTML `min`/`max` for the browser, Pydantic ranges for
+the server.
+
+![Prediction result](reports/screenshots/app_result.png)
+
+The result page shows the probability, a risk band, the decision threshold, the
+five largest SHAP contributions grouped back to original features, and the
+holdout metrics from `model_metadata.json`. Bands are tied to the validated
+threshold `T = 0.41` rather than arbitrary cutoffs:
+
+| Band | Probability | Meaning |
+|---|---|---|
+| Low | `p < 0.205` | below half the threshold |
+| Medium | `0.205 <= p < 0.41` | below the decision boundary |
+| High | `p >= 0.41` | at or above the validated boundary |
+
+### Endpoints
+
+| Method | Path | Behaviour |
+|---|---|---|
+| `GET` | `/` | HTML form with labels, units and disclaimer |
+| `POST` | `/predict` | HTML result by default; JSON with `?format=json` or `Accept: application/json` |
+| `GET` | `/health` | `{status, model_loaded, threshold, database}` |
+
+Form and JSON bodies are both accepted. The JSON contract is the same one the
+HTML page is rendered from:
+
+```bash
+curl -s http://127.0.0.1:8000/predict?format=json \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "age": 61, "sex": 1, "cp": 3, "trestbps": 145, "chol": 250,
+    "fbs": 0, "restecg": 1, "thalach": 160, "exang": 0,
+    "oldpeak": 0.8, "slope": 2, "ca": 0, "thal": 7
+  }' | python -m json.tool
+```
+
+```json
+{
+  "probability": 0.68,
+  "percent": 68.0,
+  "risk_level": "high",
+  "threshold": 0.41,
+  "positive": true,
+  "factors": [
+    {
+      "feature": "cp",
+      "label": "Chest pain type",
+      "detail": "non-anginal pain",
+      "contribution": -0.7284,
+      "direction": "decreases"
+    }
+  ],
+  "model": {
+    "model_name": "LogisticRegression",
+    "family": "logistic",
+    "threshold": 0.41,
+    "holdout_recall": 0.9314,
+    "holdout_roc_auc": 0.9347,
+    "trained_rows": 918
+  },
+  "disclaimer": "..."
+}
+```
+
+Invalid input returns `422`; HTML requests get the form back with per-field
+messages and their previous values, JSON requests get FastAPI's error list.
+Malformed JSON returns `400`. A warm prediction (including SHAP) takes roughly
+15-90 ms in-process, well inside the PRD's 500 ms target.
+
+`app/predictor.py` aggregates one-hot columns (`cp_4`, `thal___missing__`,
+`missingindicator_chol`) back to the 13 clinical features before showing them,
+and `app/main.py` reads the decision threshold from metadata rather than
+hard-coding 0.5. The app never refits anything at request time.
+
 ## Limitations
 
 - **Small dataset:** 920 records, only 299 with every feature measured.
@@ -247,3 +342,6 @@ Reproduce with `make evaluate`.
   interval for ROC-AUC spans roughly 0.90-0.97, so differences of a few
   thousandths between models are not meaningful.
 - **No clinical validation.** Results are indicative, not diagnostic.
+- **The web app inherits every limitation above.** Its risk bands are the
+  model's validated threshold split in half, so they carry the same uncertainty
+  as the 184-row holdout. The disclaimer appears on every page for that reason.
