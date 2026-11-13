@@ -412,3 +412,9 @@ hard-coding 0.5. The app never refits anything at request time.
 - **The web app inherits every limitation above.** Its risk bands are the
   model's validated threshold split in half, so they carry the same uncertainty
   as the 184-row holdout. The disclaimer appears on every page for that reason.
+
+## License
+
+Released under the [MIT License](LICENSE). The UCI Heart Disease dataset keeps
+its own terms; see the [dataset page](https://archive.ics.uci.edu/dataset/45/heart+disease).
+
